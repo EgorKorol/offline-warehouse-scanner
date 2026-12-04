@@ -4,19 +4,25 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "dev": "tsx watch src/server.ts",
+    "start": "tsx src/server.ts",
     "db:generate": "drizzle-kit generate",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
   "dependencies": {
+    "@fastify/cors": "^11.4.3",
     "@warehouse/shared": "workspace:*",
     "drizzle-orm": "^0.44.0",
+    "fastify": "^5.12.8",
+    "fastify-type-provider-zod": "^7.0.0",
     "pg": "^8.16.0",
     "zod": "^4.0.0"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",
     "@types/pg": "^8.15.0",
-    "drizzle-kit": "^0.31.0"
+    "drizzle-kit": "^0.31.0",
+    "tsx": "^4.23.15"
   }
 }
