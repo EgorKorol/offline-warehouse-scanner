@@ -1,0 +1,11 @@
+node_modules/
+dist/
+coverage/
+playwright-report/
+test-results/
+infra/cdk.out/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+.DS_Store
