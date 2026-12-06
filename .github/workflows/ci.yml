@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: warehouse
+          POSTGRES_PASSWORD: warehouse_dev
+          POSTGRES_DB: warehouse
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U warehouse -d warehouse"
+          --health-interval=3s
+          --health-timeout=3s
+          --health-retries=10
+
+    env:
+      DATABASE_URL: postgres://warehouse:warehouse_dev@localhost:5432/warehouse
+      COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Enable pnpm via Corepack
+        run: |
+          npm install -g corepack@latest
+          corepack enable pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck & Lint
+        run: |
+          pnpm run typecheck
+          pnpm run lint
+
+      - name: Unit & PostgreSQL 18 Integration Tests (Vitest)
+        run: pnpm run test
+
+      - name: Production Web Bundle Build
+        run: pnpm --filter @warehouse/web run build
+
+      - name: Install Playwright Chromium
+        run: pnpm --filter @warehouse/e2e exec playwright install --with-deps chromium
+
+      - name: Run Playwright E2E Suite
+        run: pnpm run test:e2e
