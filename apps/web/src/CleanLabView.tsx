@@ -528,7 +528,7 @@ export function CleanLabView({
                     Every server transaction &amp; row-lock timing streams here live.
                   </div>
                 ) : (
-                  <ul data-testid="idb-queue-list" className="space-y-1.5 font-mono text-xs">
+                  <ul data-testid="sql-trace-list" className="space-y-1.5 font-mono text-xs">
                     {sqlTraces.map((t) => {
                       const badge = TRACE_BADGE[t.outcome];
                       return (
