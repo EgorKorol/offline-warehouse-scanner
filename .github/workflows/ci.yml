@@ -51,8 +51,10 @@ jobs:
       - name: Unit & PostgreSQL 18 Integration Tests (Vitest)
         run: pnpm run test
 
-      - name: Production Web Bundle Build
-        run: pnpm --filter @warehouse/web run build
+      - name: Production Web Bundle Build & AWS CDK Synth
+        run: |
+          pnpm --filter @warehouse/web run build
+          pnpm --filter @warehouse/infra run synth
 
       - name: Install Playwright Chromium
         run: pnpm --filter @warehouse/e2e exec playwright install --with-deps chromium
