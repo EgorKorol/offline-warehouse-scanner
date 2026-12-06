@@ -1,8 +1,11 @@
 # Offline-First Warehouse Scanner & Ops Replay Console
 
 [![CI](https://github.com/EgorKorol/offline-warehouse-scanner/actions/workflows/ci.yml/badge.svg)](https://github.com/EgorKorol/offline-warehouse-scanner/actions/workflows/ci.yml)
+[![Walkthrough](https://img.shields.io/badge/Loom-2--Min_Walkthrough-625DF5?logo=loom&logoColor=white)](https://www.loom.com/share/LOOM_VIDEO_ID_PLACEHOLDER)
 
 Reference implementation of a warehouse wave-picking handheld terminal (`HID` barcode wedge + `IndexedDB` write-ahead queue) paired with a real-time operator `DLQ Replay` console and live `PostgreSQL 18` row-lock telemetry.
+
+> **Video Walkthrough & Live AWS Demo:** [**Watch the 2-minute walkthrough on Loom**](https://www.loom.com/share/LOOM_VIDEO_ID_PLACEHOLDER). To avoid idle cloud charges (`ALB` + `ECS Fargate` + `RDS PostgreSQL 18`), the live AWS environment is spun up on demand (`cdk deploy` / `cdk destroy`). Reach out if you'd like me to spin it up for a live walkthrough, or run the full stack locally in one command via `docker compose up --build`.
 
 ## Field Problem & Interactive Scenarios
 

@@ -4,6 +4,7 @@ coverage/
 playwright-report/
 test-results/
 infra/cdk.out/
+infra/cdk.context.json
 *.tsbuildinfo
 *.local.md
 .env
