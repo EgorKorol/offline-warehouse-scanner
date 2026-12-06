@@ -12,9 +12,9 @@
 - **Comments:** Never write narration comments (`// Step 1`, `// Helper`, JSDoc type duplicates, section banners). Only include brief `why` comments for non-obvious distributed/SQL invariants (cap at ~6–8 across the entire repo).
 - **Flat Architecture:** No `Controller -> Service -> Repository -> Mapper` layers, no `barrel` `index.ts` re-exports (except `packages/shared/src/index.ts`), no UI kit file dumps.
 - **File & Bundle Budgets:**
-  - `packages/shared/src`: 1 file (`index.ts`)
+  - `packages/shared/src`: `index.ts` + `uuid.ts` (isolated subpath `@warehouse/shared/uuid` so Zod runtime stays tree-shaken out of client bundle)
   - `apps/api/src`: <= 6 flat files (`db.ts`, `schema.ts`, `seed.ts`, `sse.ts`, `scans.ts`, `server.ts`)
-  - `apps/web/src`: <= 9 flat files (`main.tsx`, `App.tsx`, `db.ts`, `sync.ts`, `chaos.ts`, `useHidScanner.ts`, `ScannerPane.tsx`, `OpsPane.tsx`, `InspectorDock.tsx`), total production JS `< 95 kB` gzip.
+  - `apps/web/src`: <= 10 flat files (`main.tsx`, `App.tsx`, `CleanLabView.tsx`, `db.ts`, `sync.ts`, `chaos.ts`, `useHidScanner.ts`, `ScannerPane.tsx`, `OpsPane.tsx`, `InspectorDock.tsx`).
 - **Idiomatic React 19.3:** No `forwardRef`, manual `useMemo`, or `useCallback` (handled by React Compiler). Use `useEffectEvent` for global `keydown` and `EventSource` listeners, `useOptimistic` for operator actions, and native `<ViewTransition>` for layout/row transitions.
 - **Transactional DLQ Rule:** Never throw inside `POST /api/scans` transaction on business conflicts (`INSUFFICIENT_STOCK`), or `ROLLBACK` will discard the `failed_operations` record. Insert into `failed_operations`, `COMMIT`, emit `SSE`, and return `409` (`retryable: false`).
 

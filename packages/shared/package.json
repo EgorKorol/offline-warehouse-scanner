@@ -2,9 +2,11 @@
   "name": "@warehouse/shared",
   "version": "0.1.0",
   "private": true,
+  "sideEffects": false,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./uuid": "./src/uuid.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
