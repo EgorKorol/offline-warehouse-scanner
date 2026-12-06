@@ -1,0 +1,35 @@
+name: Deploy AWS
+
+on:
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Enable pnpm & build web assets
+        run: |
+          npm install -g corepack@latest
+          corepack enable pnpm
+          pnpm install --frozen-lockfile
+          pnpm --filter @warehouse/web run build
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_OIDC_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'ap-southeast-2' }}
+
+      - name: Deploy AWS CDK Stack
+        run: pnpm --filter @warehouse/infra exec cdk deploy --require-approval never

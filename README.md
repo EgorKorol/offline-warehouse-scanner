@@ -1,19 +1,89 @@
-# Offline-First Warehouse Scanner & Ops Console
+# Offline-First Warehouse Scanner & Ops Replay Console
 
-Reference implementation of a warehouse wave-picking handheld terminal (`HID` barcode wedge + `IndexedDB` mutation queue) paired with a real-time operator `DLQ Replay` console and live `PostgreSQL 18` lock telemetry.
+[![CI](https://github.com/EgorKorol/offline-warehouse-scanner/actions/workflows/ci.yml/badge.svg)](https://github.com/EgorKorol/offline-warehouse-scanner/actions/workflows/ci.yml)
 
-## Architecture & Stack
+Reference implementation of a warehouse wave-picking handheld terminal (`HID` barcode wedge + `IndexedDB` write-ahead queue) paired with a real-time operator `DLQ Replay` console and live `PostgreSQL 18` row-lock telemetry.
 
-- **Web (`apps/web`):** React 19.3 + React Compiler, Vite 8 (`Rolldown`), TanStack Query v5, Dexie 4 (`IndexedDB`), Tailwind CSS v4
-- **API (`apps/api`):** Node.js LTS, Fastify 5, Drizzle ORM, Server-Sent Events (`SSE`)
-- **Shared (`packages/shared`):** Zod 4 contracts, RFC 9562 `UUIDv7` operation keys
-- **Database:** PostgreSQL 18 (`DEFAULT uuidv7()`, `SELECT ... FOR UPDATE`, `RETURNING OLD/NEW`, transactional DLQ)
-- **Verification & Cloud (`e2e`, `infra`):** Vitest 4, Playwright E2E, AWS CDK v2 (`CloudFront + S3 + App Runner + RDS`)
+## Field Problem & Interactive Scenarios
 
-## Local Development
+Warehouse pickers operating Android handheld terminals (`Zebra TC52`, `Honeywell`) regularly walk into steel-racking Wi-Fi dead zones or suffer mid-flight HTTP response drops while switching access points. Naive client retries double-deduct stock, while unserialized concurrent picks drive bin balances negative.
+
+The application boots directly into a zero-login split-screen lab (`Simple` and `Detailed` modes) where every distributed invariant can be exercised in 30 seconds:
+
+1. **Dead-Zone Offline Queue & Crash Survival:** Switch the scanner radio link to `Offline`, scan items (`Space` or hardware `HID` burst `<35ms/char`), and reload the page — queued `UUIDv7` mutations persist in `IndexedDB` (`Dexie`) with optimistic pick progression and flush strictly FIFO on reconnect.
+2. **Flaky Wi-Fi `Ack-Drop` Idempotency:** Enable `Flaky Wi-Fi (Drop Ack)` — the server commits the `PostgreSQL 18` transaction and drops the HTTP response (`504`). The client worker retries with the identical `operation_id`, hitting `UNIQUE (sandbox_id, operation_id)` (`0 rows mutated`).
+3. **Concurrent Picker Serialization (`5× Race Test`):** Fires 5 parallel requests against a scarce bin. `SELECT ... FOR UPDATE` serializes access at the row level while `CHECK (qty_available >= 0)` guarantees non-negative balances, routing excess picks into `failed_operations`.
+4. **Non-Blocking `DLQ Replay`:** Drain server stock (`Zero Bin A-04-2`) while the terminal holds offline scans. Upon reconnect, `409 INSUFFICIENT_STOCK` routes the conflicting scan to the `DLQ` **without Head-of-Line blocking** subsequent valid bin scans; operators replenish stock and replay in one click.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph Browser["React 19.3 + Compiler + Vite 8 (Rolldown)"]
+        HID["HID Wedge Parser (useEffectEvent)"] --> UI["Handheld Scanner UI"]
+        UI -->|"Write-Ahead (UUIDv7)"| IDB["IndexedDB (Dexie 4)"]
+        IDB -->|"FIFO SyncEngine (Jitter + HoL Guard)"| CHAOS["Chaos Transport"]
+        OPS["Ops & DLQ Replay Console (useOptimistic)"]
+    end
+
+    subgraph Edge["Single-Domain CloudFront / Non-Root Nginx"]
+        PROXY["/* -> S3 OAC | /api/* -> ECS Fargate (SSE Unbuffered)"]
+    end
+
+    subgraph API["Node.js LTS + Fastify 5 + Zod 4 + Drizzle ORM"]
+        SCAN["POST /api/scans + Replay"]
+        SSE["SSE Hub (15s Keepalive + X-Accel-Buffering: no)"]
+    end
+
+    subgraph PG["PostgreSQL 18 (RDS db.t4g.micro)"]
+        DB["orders · order_lines · inventory_items · scan_events · failed_operations"]
+    end
+
+    CHAOS --> PROXY --> SCAN
+    SCAN -->|"BEGIN -> UNIQUE Check -> SELECT FOR UPDATE -> RETURNING OLD/NEW -> COMMIT"| DB
+    SCAN --> SSE
+    SSE -.->|"Live State + SQL Lock Trace"| OPS
+    OPS --> PROXY
+```
+
+## Key Engineering Decisions (`ADR`)
+
+- **Monotonic `UUIDv7 (RFC 9562)` over `UUIDv4`:** Client-generated `operation_id` keys and native PostgreSQL 18 `DEFAULT uuidv7()` primary keys preserve chronological creation order and eliminate random B-tree page splits under burst writes.
+- **Transactional DLQ without Kafka Overengineering:** At single-warehouse scale, PostgreSQL row locks (`SELECT ... FOR UPDATE`), `RETURNING OLD.qty_available, NEW.qty_available`, and a relational `failed_operations` table provide strict ACID guarantees without distributed broker operational overhead. Crucially, `409` business conflicts commit the `failed_operations` record inside the active transaction rather than throwing (which would roll back the audit record).
+- **Multi-Visitor Sandbox Isolation (`sandbox_id`):** Each session receives an isolated `?sandbox=sbx_...` namespace seeded lazily under a transaction-scoped `pg_advisory_xact_lock(hashtext(sandbox_id))` in `<15ms`, preventing concurrent demo visitors from colliding without requiring an authentication wall. Opening the shared URL on a smartphone turns the phone into a live wireless scanner for the desktop console.
+- **Zero-CORS Cloud Topology (`AWS CDK v2`):** A single `CloudFront` distribution serves static assets from private `S3` (`OAC`) and proxies `/api/*` (`CachingDisabled`) to `AWS ECS Fargate` connected to `RDS PostgreSQL 18` inside an isolated subnet (`natGateways: 0`, avoiding `~$32/mo` idle NAT charges), deployed keylessly via `GitHub OIDC`.
+
+## Build & Verification Metrics
+
+| Metric | Result |
+| :--- | :--- |
+| **Client Production Build (`Vite 8 Rolldown`)** | `74` modules (`Zod 4` tree-shaken via `@warehouse/shared/uuid`), `~580ms` cold build, `122 kB` gzip JS + `5.5 kB` gzip CSS |
+| **Static Checks** | TypeScript `strict` + `noUncheckedIndexedAccess` + `exactOptionalPropertyTypes`, `ESLint 10` strict (`0` warnings) |
+| **Automated Test Suite** | `15` `Vitest 4` unit & live `PostgreSQL 18` concurrency tests (`10×` parallel lock race) + `4` parallel `Playwright E2E` scenarios (`~7s`) |
+
+## Quick Start
+
+### Option 1 — Full Containerized Stack (No Node/pnpm Required)
 
 ```bash
-docker compose up -d
-corepack pnpm install
-corepack pnpm test
+docker compose up --build
+```
+
+Open `http://localhost:8080` (non-root `Nginx` serving the production SPA and proxying `/api/*` + `SSE` to `Fastify` + `PostgreSQL 18`).
+
+### Option 2 — Local Development & Playwright E2E
+
+```bash
+docker compose up -d postgres
+corepack enable pnpm
+pnpm install
+pnpm run test
+pnpm run test:e2e
+```
+
+### AWS Deployment (`AWS CDK v2`)
+
+```bash
+pnpm --filter @warehouse/web run build
+pnpm --filter @warehouse/infra run synth
 ```
