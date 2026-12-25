@@ -7,8 +7,33 @@ import * as schema from './schema.js';
 export const DEFAULT_DATABASE_URL =
   'postgres://warehouse:warehouse_dev@localhost:5432/warehouse';
 
-export function createDb(connectionString = process.env['DATABASE_URL'] ?? DEFAULT_DATABASE_URL) {
-  const pool = new pg.Pool({ connectionString, max: 12 });
+export function resolvePoolConfig(connectionString?: string): pg.PoolConfig {
+  if (connectionString) {
+    return { connectionString, max: 12 };
+  }
+  if (process.env['DATABASE_URL']) {
+    return { connectionString: process.env['DATABASE_URL'], max: 12 };
+  }
+  if (process.env['PGHOST']) {
+    const password = process.env['PGPASSWORD'];
+    return {
+      host: process.env['PGHOST'],
+      port: Number(process.env['PGPORT'] ?? 5432),
+      database: process.env['PGDATABASE'] ?? 'warehouse',
+      user: process.env['PGUSER'] ?? 'warehouse',
+      ...(password !== undefined ? { password } : {}),
+      ssl:
+        process.env['PGSSLMODE'] === 'disable'
+          ? false
+          : { rejectUnauthorized: false },
+      max: 12,
+    };
+  }
+  return { connectionString: DEFAULT_DATABASE_URL, max: 12 };
+}
+
+export function createDb(connectionString?: string) {
+  const pool = new pg.Pool(resolvePoolConfig(connectionString));
   const db = drizzle(pool, { schema });
   return { db, pool };
 }

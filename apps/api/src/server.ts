@@ -5,7 +5,9 @@ import {
   SandboxStateSchema,
   ScanRequestSchema,
   ScanSuccessResponseSchema,
+  uuidv7,
 } from '@warehouse/shared';
+import { sql } from 'drizzle-orm';
 import Fastify from 'fastify';
 import {
   serializerCompiler,
@@ -29,8 +31,15 @@ function resolveSandboxId(raw: unknown): string {
   return typeof raw === 'string' && SANDBOX_PATTERN.test(raw) ? raw : 'sbx_default';
 }
 
-export async function buildServer(db: AppDb) {
-  const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
+export async function buildServer(
+  db: AppDb,
+  options: { logger?: boolean } = {},
+) {
+  const app = Fastify({
+    logger: options.logger ?? false,
+    genReqId: () => uuidv7(),
+    forceCloseConnections: 'idle',
+  }).withTypeProvider<ZodTypeProvider>();
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
 
@@ -41,8 +50,9 @@ export async function buildServer(db: AppDb) {
   });
 
   const sseHub = new SseHub();
-  app.addHook('onClose', async () => {
+  app.addHook('onClose', (_instance, done) => {
     sseHub.closeAll();
+    done();
   });
 
   const broadcastState = async (sandboxId: string) => {
@@ -51,7 +61,24 @@ export async function buildServer(db: AppDb) {
     return state;
   };
 
-  app.get('/api/health', async () => ({ status: 'ok' as const }));
+  app.route({
+    method: 'GET',
+    url: '/api/health',
+    schema: {
+      response: {
+        200: z.object({ status: z.literal('ok') }),
+        503: z.object({ status: z.literal('degraded') }),
+      },
+    },
+    handler: async (_req, reply) => {
+      try {
+        await db.execute(sql`SELECT 1`);
+        return { status: 'ok' as const };
+      } catch {
+        return reply.status(503).send({ status: 'degraded' as const });
+      }
+    },
+  });
 
   app.route({
     method: 'GET',
@@ -216,7 +243,11 @@ export async function buildServer(db: AppDb) {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const { db, pool } = createDb();
   await runMigrations(db);
-  const app = await buildServer(db);
+  const app = await buildServer(db, {
+    logger:
+      process.env['NODE_ENV'] === 'production' ||
+      Boolean(process.env['LOG_REQUESTS']),
+  });
   const port = Number(process.env['PORT'] ?? 3001);
 
   const cleanupTimer = setInterval(() => {

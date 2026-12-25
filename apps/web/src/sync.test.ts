@@ -31,22 +31,25 @@ describe('SyncEngine (Dexie 4 offline queue & Head-of-Line guard)', () => {
     const engine = new SyncEngine({
       db,
       baseBackoffMs: 15,
-      transport: async (_url, init) => {
-        const body = JSON.parse(String(init.body)) as { operationId: string };
+      transport: (_url, init) => {
+        const rawBody = typeof init.body === 'string' ? init.body : '';
+        const body = JSON.parse(rawBody) as { operationId: string };
         delivered.push(body.operationId);
-        return new Response(
-          JSON.stringify({
-            ok: true,
-            idempotentReplay: false,
-            scanEvent: {
-              ...body,
-              id: uuidv7(),
-              syncedAt: new Date().toISOString(),
-            },
-            orderStatus: 'picking',
-            qtyAvailable: 1,
-          }),
-          { status: 200 },
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              ok: true,
+              idempotentReplay: false,
+              scanEvent: {
+                ...body,
+                id: uuidv7(),
+                syncedAt: new Date().toISOString(),
+              },
+              orderStatus: 'picking',
+              qtyAvailable: 1,
+            }),
+            { status: 200 },
+          ),
         );
       },
     });
@@ -76,28 +79,33 @@ describe('SyncEngine (Dexie 4 offline queue & Head-of-Line guard)', () => {
     const engine = new SyncEngine({
       db,
       baseBackoffMs: 10,
-      transport: async (_url, init, attempt) => {
-        const body = JSON.parse(String(init.body)) as { operationId: string };
+      transport: (_url, init, attempt) => {
+        const rawBody = typeof init.body === 'string' ? init.body : '';
+        const body = JSON.parse(rawBody) as { operationId: string };
         seenAttempts.push({ opId: body.operationId, attempt });
         if (attempt === 1) {
-          return new Response(
-            JSON.stringify({ ok: false, message: 'Ack lost', retryable: true }),
-            { status: 504 },
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({ ok: false, message: 'Ack lost', retryable: true }),
+              { status: 504 },
+            ),
           );
         }
-        return new Response(
-          JSON.stringify({
-            ok: true,
-            idempotentReplay: true,
-            scanEvent: {
-              ...body,
-              id: uuidv7(),
-              syncedAt: new Date().toISOString(),
-            },
-            orderStatus: 'picking',
-            qtyAvailable: 1,
-          }),
-          { status: 200 },
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              ok: true,
+              idempotentReplay: true,
+              scanEvent: {
+                ...body,
+                id: uuidv7(),
+                syncedAt: new Date().toISOString(),
+              },
+              orderStatus: 'picking',
+              qtyAvailable: 1,
+            }),
+            { status: 200 },
+          ),
         );
       },
     });
@@ -120,45 +128,50 @@ describe('SyncEngine (Dexie 4 offline queue & Head-of-Line guard)', () => {
 
     const engine = new SyncEngine({
       db,
-      transport: async (_url, init) => {
-        const body = JSON.parse(String(init.body)) as { sku: string; operationId: string };
+      transport: (_url, init) => {
+        const rawBody = typeof init.body === 'string' ? init.body : '';
+        const body = JSON.parse(rawBody) as { sku: string; operationId: string };
         if (body.sku === 'LM-88412') {
-          return new Response(
-            JSON.stringify({
-              ok: false,
-              code: 'INSUFFICIENT_STOCK',
-              message: '0 available',
-              retryable: false,
-              failedOperation: {
-                id: uuidv7(),
-                operationId: body.operationId,
-                orderId: '550e8400-e29b-41d4-a716-446655440000',
-                sku: body.sku,
-                binCode: 'A-04-2',
-                qty: 1,
-                errorCode: 'INSUFFICIENT_STOCK',
-                errorMessage: '0 available',
-                status: 'open',
-                createdAt: new Date().toISOString(),
-                resolvedAt: null,
-              },
-            }),
-            { status: 409 },
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                ok: false,
+                code: 'INSUFFICIENT_STOCK',
+                message: '0 available',
+                retryable: false,
+                failedOperation: {
+                  id: uuidv7(),
+                  operationId: body.operationId,
+                  orderId: '550e8400-e29b-41d4-a716-446655440000',
+                  sku: body.sku,
+                  binCode: 'A-04-2',
+                  qty: 1,
+                  errorCode: 'INSUFFICIENT_STOCK',
+                  errorMessage: '0 available',
+                  status: 'open',
+                  createdAt: new Date().toISOString(),
+                  resolvedAt: null,
+                },
+              }),
+              { status: 409 },
+            ),
           );
         }
-        return new Response(
-          JSON.stringify({
-            ok: true,
-            idempotentReplay: false,
-            scanEvent: {
-              ...body,
-              id: uuidv7(),
-              syncedAt: new Date().toISOString(),
-            },
-            orderStatus: 'picking',
-            qtyAvailable: 4,
-          }),
-          { status: 200 },
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              ok: true,
+              idempotentReplay: false,
+              scanEvent: {
+                ...body,
+                id: uuidv7(),
+                syncedAt: new Date().toISOString(),
+              },
+              orderStatus: 'picking',
+              qtyAvailable: 4,
+            }),
+            { status: 200 },
+          ),
         );
       },
     });
@@ -172,6 +185,54 @@ describe('SyncEngine (Dexie 4 offline queue & Head-of-Line guard)', () => {
 
     const rows = await db.mutationQueue.orderBy('localSeq').toArray();
     expect(rows.map((r) => r.status)).toEqual(['conflict_dlq', 'synced']);
+  });
+
+  it('recovers orphaned syncing WAL mutations after mid-flight tab crash', async () => {
+    const db = createScannerDb(`test_crash_${uuidv7()}`);
+    const delivered: string[] = [];
+    const scan = sampleScan('LM-88412', 'A-04-2');
+
+    await db.mutationQueue.add({
+      ...scan,
+      sandboxId: 'sbx_crash',
+      status: 'syncing',
+      attempts: 1,
+      nextRetryAt: null,
+      lastError: null,
+      idempotentReplay: false,
+    });
+
+    const engine = new SyncEngine({
+      db,
+      transport: (_url, init) => {
+        const rawBody = typeof init.body === 'string' ? init.body : '';
+        const body = JSON.parse(rawBody) as { operationId: string };
+        delivered.push(body.operationId);
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              ok: true,
+              idempotentReplay: true,
+              scanEvent: {
+                ...body,
+                id: uuidv7(),
+                syncedAt: new Date().toISOString(),
+              },
+              orderStatus: 'picking',
+              qtyAvailable: 1,
+            }),
+            { status: 200 },
+          ),
+        );
+      },
+    });
+
+    await engine.flush('sbx_crash');
+
+    expect(delivered).toEqual([scan.operationId]);
+    const [stored] = await db.mutationQueue.toArray();
+    expect(stored?.status).toBe('synced');
+    expect(stored?.idempotentReplay).toBe(true);
   });
 });
 

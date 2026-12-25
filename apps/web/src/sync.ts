@@ -28,6 +28,7 @@ export class SyncEngine {
   private rerunRequested = false;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private activeSandboxId = 'sbx_default';
+  private readonly recoveredSandboxes = new Set<string>();
 
   constructor(options: SyncEngineOptions = {}) {
     this.db = options.db ?? scannerDb;
@@ -35,7 +36,10 @@ export class SyncEngine {
     this.baseBackoffMs = options.baseBackoffMs ?? 650;
     this.isBrowserOnline =
       options.isBrowserOnline ??
-      (() => typeof navigator === 'undefined' || navigator.onLine !== false);
+      (() =>
+        typeof navigator === 'undefined' ||
+        !('onLine' in navigator) ||
+        navigator.onLine);
   }
 
   bindLifecycle(sandboxId: string): () => void {
@@ -50,7 +54,11 @@ export class SyncEngine {
     if (typeof window !== 'undefined') {
       window.addEventListener('online', trigger);
     }
-    trigger();
+    void this.withSandboxLock(sandboxId, () =>
+      this.recoverInterrupted(sandboxId),
+    ).then(() => {
+      trigger();
+    });
 
     return () => {
       unsubChaos();
@@ -82,6 +90,38 @@ export class SyncEngine {
     return getChaosMode() !== 'offline' && this.isBrowserOnline();
   }
 
+  private clearRerun(): void {
+    this.rerunRequested = false;
+  }
+
+  private shouldRerun(): boolean {
+    return this.rerunRequested && this.canTransmit();
+  }
+
+  private async withSandboxLock(
+    sandboxId: string,
+    fn: () => Promise<void>,
+  ): Promise<void> {
+    if (
+      typeof navigator !== 'undefined' &&
+      'locks' in navigator &&
+      Boolean(navigator.locks)
+    ) {
+      await navigator.locks.request(`wh_sync_${sandboxId}`, fn);
+      return;
+    }
+    await fn();
+  }
+
+  private async recoverInterrupted(sandboxId: string): Promise<void> {
+    if (this.recoveredSandboxes.has(sandboxId)) return;
+    this.recoveredSandboxes.add(sandboxId);
+    await this.db.mutationQueue
+      .where('[sandboxId+status]')
+      .equals([sandboxId, 'syncing'])
+      .modify({ status: 'queued' });
+  }
+
   async flush(sandboxId = this.activeSandboxId): Promise<void> {
     if (!this.canTransmit()) return;
     if (this.flushing) {
@@ -96,89 +136,97 @@ export class SyncEngine {
     }
 
     try {
-      do {
-        this.rerunRequested = false;
-        const rows = await this.db.mutationQueue
-          .where('[sandboxId+status]')
-          .equals([sandboxId, 'queued'])
-          .sortBy('localSeq');
+      await this.withSandboxLock(sandboxId, async () => {
+        await this.recoverInterrupted(sandboxId);
+        do {
+          this.clearRerun();
+          const rows = await this.db.mutationQueue
+            .where('[sandboxId+status]')
+            .equals([sandboxId, 'queued'])
+            .sortBy('localSeq');
 
-        for (const row of rows) {
-          if (!this.canTransmit() || row.localSeq === undefined) return;
+          for (const row of rows) {
+            if (!this.canTransmit() || row.localSeq === undefined) return;
 
-          const now = Date.now();
-          if (row.nextRetryAt !== null && row.nextRetryAt > now) {
-            this.scheduleRetry(sandboxId, row.nextRetryAt - now);
-            return;
-          }
+            const now = Date.now();
+            if (row.nextRetryAt !== null && row.nextRetryAt > now) {
+              this.scheduleRetry(sandboxId, row.nextRetryAt - now);
+              return;
+            }
 
-          const attempt = row.attempts + 1;
-          await this.db.mutationQueue.update(row.localSeq, {
-            status: 'syncing',
-            attempts: attempt,
-          });
+            const attempt = row.attempts + 1;
+            await this.db.mutationQueue.update(row.localSeq, {
+              status: 'syncing',
+              attempts: attempt,
+            });
 
-          const payload: ScanRequest = {
-            operationId: row.operationId,
-            orderId: row.orderId,
-            binCode: row.binCode,
-            sku: row.sku,
-            barcode: row.barcode,
-            qty: row.qty,
-            deviceId: row.deviceId,
-            scannedAt: row.scannedAt,
-          };
+            const payload: ScanRequest = {
+              operationId: row.operationId,
+              orderId: row.orderId,
+              binCode: row.binCode,
+              sku: row.sku,
+              barcode: row.barcode,
+              qty: row.qty,
+              deviceId: row.deviceId,
+              scannedAt: row.scannedAt,
+            };
 
-          try {
-            const res = await this.transport(
-              '/api/scans',
-              {
-                method: 'POST',
-                headers: {
-                  'Content-Type': 'application/json',
-                  'X-Sandbox-Id': sandboxId,
+            try {
+              const res = await this.transport(
+                '/api/scans',
+                {
+                  method: 'POST',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    'X-Sandbox-Id': sandboxId,
+                  },
+                  body: JSON.stringify(payload),
                 },
-                body: JSON.stringify(payload),
-              },
-              attempt,
-            );
+                attempt,
+              );
 
-            if (res.status === 200) {
-              const body = (await res.json()) as ScanSuccessResponse;
-              await this.db.mutationQueue.update(row.localSeq, {
-                status: 'synced',
-                nextRetryAt: null,
-                lastError: null,
-                idempotentReplay: body.idempotentReplay,
-              });
-              continue;
+              if (res.status === 200) {
+                const body = (await res.json()) as ScanSuccessResponse;
+                await this.db.mutationQueue.update(row.localSeq, {
+                  status: 'synced',
+                  nextRetryAt: null,
+                  lastError: null,
+                  idempotentReplay: body.idempotentReplay,
+                });
+                continue;
+              }
+
+              if (res.status === 409) {
+                // Non-retryable business conflict routes to DLQ and advances FIFO queue to prevent Head-of-Line blocking.
+                const errBody = (await res.json()) as ApiConflictError;
+                await this.db.mutationQueue.update(row.localSeq, {
+                  status: 'conflict_dlq',
+                  nextRetryAt: null,
+                  lastError: `${errBody.code}: ${errBody.message}`,
+                });
+                continue;
+              }
+
+              await this.deferTransientFailure(
+                sandboxId,
+                row.localSeq,
+                attempt,
+                `HTTP ${res.status}`,
+              );
+              return;
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : 'Network error';
+              await this.deferTransientFailure(
+                sandboxId,
+                row.localSeq,
+                attempt,
+                msg,
+              );
+              return;
             }
-
-            if (res.status === 409) {
-              // Non-retryable business conflict routes to DLQ and advances FIFO queue to prevent Head-of-Line blocking.
-              const errBody = (await res.json()) as ApiConflictError;
-              await this.db.mutationQueue.update(row.localSeq, {
-                status: 'conflict_dlq',
-                nextRetryAt: null,
-                lastError: `${errBody.code}: ${errBody.message}`,
-              });
-              continue;
-            }
-
-            await this.deferTransientFailure(
-              sandboxId,
-              row.localSeq,
-              attempt,
-              `HTTP ${res.status}`,
-            );
-            return;
-          } catch (err) {
-            const msg = err instanceof Error ? err.message : 'Network error';
-            await this.deferTransientFailure(sandboxId, row.localSeq, attempt, msg);
-            return;
           }
-        }
-      } while (this.rerunRequested && this.canTransmit());
+        } while (this.shouldRerun());
+      });
     } finally {
       this.flushing = false;
     }

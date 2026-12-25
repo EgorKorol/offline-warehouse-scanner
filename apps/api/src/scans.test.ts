@@ -236,4 +236,112 @@ describe('Fastify 5 + PostgreSQL 18 transactional scan & DLQ core', () => {
     expect(received.some((e) => e.type === 'sql.trace')).toBe(true);
     expect(received.some((e) => e.type === 'state.updated')).toBe(true);
   });
+
+  it('deduplicates 5 simultaneous retries of the same operationId without 23505 race', async () => {
+    const sandboxId = `sbx_dup_${uuidv7().slice(-8)}`;
+    const initial = await fetchState(sandboxId);
+    const wave104 = initial.orders.find((o) => o.waveCode === 'W-104');
+    const sharedOpId = uuidv7();
+
+    const payload = {
+      operationId: sharedOpId,
+      orderId: wave104?.id ?? '',
+      binCode: 'A-04-2',
+      sku: 'LM-88412',
+      barcode: 'BIN:A-04-2|SKU:LM-88412',
+      qty: 1,
+      deviceId: 'tsd-01',
+      scannedAt: new Date().toISOString(),
+    };
+
+    const responses = await Promise.all(
+      Array.from({ length: 5 }, () =>
+        app.inject({
+          method: 'POST',
+          url: '/api/scans',
+          headers: { 'x-sandbox-id': sandboxId },
+          payload,
+        }),
+      ),
+    );
+
+    expect(responses.every((r) => r.statusCode === 200)).toBe(true);
+    const bodies = responses.map((r) => r.json<ScanSuccessResponse>());
+    expect(bodies.filter((b) => !b.idempotentReplay)).toHaveLength(1);
+    expect(bodies.filter((b) => b.idempotentReplay)).toHaveLength(4);
+
+    const after = await fetchState(sandboxId);
+    expect(after.inventory.find((i) => i.binCode === 'A-04-2')?.qtyAvailable).toBe(1);
+  });
+
+  it('completes wave deterministically when two pickers finish distinct bins concurrently', async () => {
+    const sandboxId = `sbx_wave_${uuidv7().slice(-8)}`;
+    const initial = await fetchState(sandboxId);
+    const wave104 = initial.orders.find((o) => o.waveCode === 'W-104');
+    const orderId = wave104?.id ?? '';
+
+    const first = await app.inject({
+      method: 'POST',
+      url: '/api/scans',
+      headers: { 'x-sandbox-id': sandboxId },
+      payload: {
+        operationId: uuidv7(),
+        orderId,
+        binCode: 'A-04-2',
+        sku: 'LM-88412',
+        barcode: 'BIN:A-04-2|SKU:LM-88412',
+        qty: 1,
+        deviceId: 'tsd-01',
+        scannedAt: new Date().toISOString(),
+      },
+    });
+    expect(first.statusCode).toBe(200);
+
+    const [finishA, finishB] = await Promise.all([
+      app.inject({
+        method: 'POST',
+        url: '/api/scans',
+        headers: { 'x-sandbox-id': sandboxId },
+        payload: {
+          operationId: uuidv7(),
+          orderId,
+          binCode: 'A-04-2',
+          sku: 'LM-88412',
+          barcode: 'BIN:A-04-2|SKU:LM-88412',
+          qty: 1,
+          deviceId: 'tsd-01',
+          scannedAt: new Date().toISOString(),
+        },
+      }),
+      app.inject({
+        method: 'POST',
+        url: '/api/scans',
+        headers: { 'x-sandbox-id': sandboxId },
+        payload: {
+          operationId: uuidv7(),
+          orderId,
+          binCode: 'B-01-1',
+          sku: 'LM-30910',
+          barcode: 'BIN:B-01-1|SKU:LM-30910',
+          qty: 1,
+          deviceId: 'tsd-02',
+          scannedAt: new Date().toISOString(),
+        },
+      }),
+    ]);
+
+    expect(finishA.statusCode).toBe(200);
+    expect(finishB.statusCode).toBe(200);
+
+    const finalState = await fetchState(sandboxId);
+    expect(finalState.orders.find((o) => o.waveCode === 'W-104')?.status).toBe(
+      'completed',
+    );
+  });
+
+  it('verifies PostgreSQL 18 readiness on GET /api/health', async () => {
+    const res = await app.inject({ method: 'GET', url: '/api/health' });
+    expect(res.statusCode).toBe(200);
+    expect(res.json<{ status: string }>()).toEqual({ status: 'ok' });
+  });
 });

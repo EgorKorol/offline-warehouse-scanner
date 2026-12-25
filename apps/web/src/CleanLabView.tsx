@@ -7,7 +7,13 @@ import type {
 } from '@warehouse/shared';
 import { uuidv7 } from '@warehouse/shared/uuid';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { startTransition, useEffect, useOptimistic, useState } from 'react';
+import {
+  startTransition,
+  useEffect,
+  useEffectEvent,
+  useOptimistic,
+  useState,
+} from 'react';
 import { setChaosMode } from './chaos.js';
 import { scannerDb } from './db.js';
 import { syncEngine } from './sync.js';
@@ -173,18 +179,30 @@ export function CleanLabView({
     void scanCurrentItem(barcode);
   });
 
+  const onSpaceScan = useEffectEvent(() => {
+    void scanCurrentItem();
+  });
+
   useEffect(() => {
     const onSpace = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'BUTTON') return;
-      if (e.code === 'Space') {
-        e.preventDefault();
-        void scanCurrentItem();
+      if (e.code !== 'Space' || e.repeat) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'BUTTON' ||
+        tag === 'SELECT' ||
+        target?.isContentEditable
+      ) {
+        return;
       }
+      e.preventDefault();
+      onSpaceScan();
     };
     window.addEventListener('keydown', onSpace);
     return () => window.removeEventListener('keydown', onSpace);
-  });
+  }, []);
 
   function restockAndReplay(op: FailedOperation) {
     const bin = optimisticInventory.find(

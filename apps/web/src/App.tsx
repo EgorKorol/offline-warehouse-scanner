@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { queryOptions, useQuery, useQueryClient } from '@tanstack/react-query';
 import type {
   ChaosMode,
   SandboxState,
@@ -51,6 +51,20 @@ function resolveInitialUrlState(): {
   return { sandboxId, view, ui };
 }
 
+function sandboxQueryOptions(sandboxId: string) {
+  return queryOptions({
+    queryKey: ['sandbox-state', sandboxId] as const,
+    queryFn: async ({ signal }): Promise<SandboxState> => {
+      const res = await fetch('/api/state', {
+        headers: { 'X-Sandbox-Id': sandboxId },
+        signal,
+      });
+      if (!res.ok) throw new Error(`State fetch failed: ${res.status}`);
+      return (await res.json()) as SandboxState;
+    },
+  });
+}
+
 export function App() {
   const [{ sandboxId, view, ui: uiDensity }, setUrlState] =
     useState(resolveInitialUrlState);
@@ -61,28 +75,29 @@ export function App() {
   const chaosMode = useSyncExternalStore(
     subscribeChaosMode,
     getChaosMode,
-    () => 'online' as ChaosMode,
+    (): ChaosMode => 'online',
   );
 
   const queryClient = useQueryClient();
 
-  const { data: state } = useQuery<SandboxState>({
-    queryKey: ['sandbox-state', sandboxId],
-    queryFn: async () => {
-      const res = await fetch('/api/state', {
-        headers: { 'X-Sandbox-Id': sandboxId },
-      });
-      if (!res.ok) throw new Error(`State fetch failed: ${res.status}`);
-      return (await res.json()) as SandboxState;
-    },
-  });
+  const { data: state } = useQuery(sandboxQueryOptions(sandboxId));
+
+  useEffect(() => {
+    const onPopState = () => {
+      setUrlState(resolveInitialUrlState());
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => {
+      window.removeEventListener('popstate', onPopState);
+    };
+  }, []);
 
   useEffect(() => syncEngine.bindLifecycle(sandboxId), [sandboxId]);
 
   const onSseMessage = useEffectEvent((event: SseEvent) => {
     if (event.type === 'state.updated') {
-      queryClient.setQueryData(['sandbox-state', sandboxId], event.state);
-    } else if (event.type === 'sql.trace') {
+      queryClient.setQueryData(sandboxQueryOptions(sandboxId).queryKey, event.state);
+    } else {
       setSqlTraces((prev) => [event.trace, ...prev].slice(0, 25));
     }
   });
@@ -94,8 +109,11 @@ export function App() {
     source.onopen = () => setSseConnected(true);
     source.onerror = () => setSseConnected(false);
     source.onmessage = (msg) => {
-      const parsed = JSON.parse(String(msg.data)) as SseEvent;
-      onSseMessage(parsed);
+      if (typeof msg.data !== 'string') return;
+      try {
+        const parsed = JSON.parse(msg.data) as SseEvent;
+        onSseMessage(parsed);
+      } catch {}
     };
     return () => {
       source.close();
@@ -132,7 +150,7 @@ export function App() {
     });
     if (res.ok) {
       const next = (await res.json()) as SandboxState;
-      queryClient.setQueryData(['sandbox-state', sandboxId], next);
+      queryClient.setQueryData(sandboxQueryOptions(sandboxId).queryKey, next);
     }
   }
 
@@ -154,7 +172,7 @@ export function App() {
     });
     if (res.ok) {
       const next = (await res.json()) as SandboxState;
-      queryClient.setQueryData(['sandbox-state', sandboxId], next);
+      queryClient.setQueryData(sandboxQueryOptions(sandboxId).queryKey, next);
     }
   }
 
@@ -195,7 +213,7 @@ export function App() {
     });
     if (res.ok) {
       const next = (await res.json()) as SandboxState;
-      queryClient.setQueryData(['sandbox-state', sandboxId], next);
+      queryClient.setQueryData(sandboxQueryOptions(sandboxId).queryKey, next);
     }
   }
 

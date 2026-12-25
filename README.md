@@ -52,17 +52,18 @@ flowchart LR
 ## Key Engineering Decisions (`ADR`)
 
 - **Monotonic `UUIDv7 (RFC 9562)` over `UUIDv4`:** Client-generated `operation_id` keys and native PostgreSQL 18 `DEFAULT uuidv7()` primary keys preserve chronological creation order and eliminate random B-tree page splits under burst writes.
-- **Transactional DLQ without Kafka Overengineering:** At single-warehouse scale, PostgreSQL row locks (`SELECT ... FOR UPDATE`), `RETURNING OLD.qty_available, NEW.qty_available`, and a relational `failed_operations` table provide strict ACID guarantees without distributed broker operational overhead. Crucially, `409` business conflicts commit the `failed_operations` record inside the active transaction rather than throwing (which would roll back the audit record).
+- **Transactional DLQ, Advisory Operation Locks & Parent-Down Lock Hierarchy:** At single-warehouse scale, PostgreSQL 18 `pg_advisory_xact_lock(hashtext(sandbox_id), hashtext(operation_id))` serializes concurrent duplicate retries (preventing `23505` races), while a strict top-down `orders -> order_lines -> inventory_items` `SELECT ... FOR UPDATE` order prevents deadlocks and Read-Committed wave-completion write skew. Crucially, `409` business conflicts commit the `failed_operations` record inside the active transaction rather than throwing (which would roll back the audit record).
+- **IndexedDB WAL Crash Recovery & Cross-Tab `Web Locks API`:** Client mutations persist their `UUIDv7` `operation_id` in `Dexie` before transmission and coordinate flushes via `navigator.locks.request`, automatically healing orphaned `syncing` records back to `queued` after mid-flight tab crashes or reloads.
 - **Multi-Visitor Sandbox Isolation (`sandbox_id`):** Each session receives an isolated `?sandbox=sbx_...` namespace seeded lazily under a transaction-scoped `pg_advisory_xact_lock(hashtext(sandbox_id))` in `<15ms`, preventing concurrent demo visitors from colliding without requiring an authentication wall. Opening the shared URL on a smartphone turns the phone into a live wireless scanner for the desktop console.
-- **Zero-CORS Cloud Topology (`AWS CDK v2`):** A single `CloudFront` distribution serves static assets from private `S3` (`OAC`) and proxies `/api/*` (`CachingDisabled`) to `AWS ECS Fargate` connected to `RDS PostgreSQL 18` inside an isolated subnet (`natGateways: 0`, avoiding `~$32/mo` idle NAT charges), deployed keylessly via `GitHub OIDC`.
+- **Zero-CORS Cloud Topology & Runtime Secrets (`AWS CDK v2`):** A single `CloudFront` distribution serves static assets from private `S3` (`OAC`) and proxies `/api/*` (`CachingDisabled`) to `AWS ECS Fargate` (injecting `RDS PostgreSQL 18` credentials at runtime via `AWS Secrets Manager` with zero plaintext secrets in CloudFormation) inside an isolated subnet (`natGateways: 0`, avoiding `~$32/mo` idle NAT charges), deployed keylessly via `GitHub OIDC`.
 
 ## Build & Verification Metrics
 
 | Metric | Result |
 | :--- | :--- |
 | **Client Production Build (`Vite 8 Rolldown`)** | `74` modules (`Zod 4` tree-shaken via `@warehouse/shared/uuid`), `~580ms` cold build, `122 kB` gzip JS + `5.5 kB` gzip CSS |
-| **Static Checks** | TypeScript `strict` + `noUncheckedIndexedAccess` + `exactOptionalPropertyTypes`, `ESLint 10` strict (`0` warnings) |
-| **Automated Test Suite** | `15` `Vitest 4` unit & live `PostgreSQL 18` concurrency tests (`10×` parallel lock race) + `4` parallel `Playwright E2E` scenarios (`~7s`) |
+| **Static Checks** | TypeScript `strict` + `noUncheckedIndexedAccess` + `exactOptionalPropertyTypes`, `ESLint 10` `strictTypeChecked` (`0` warnings) |
+| **Automated Test Suite** | `19` `Vitest 4` unit & live `PostgreSQL 18` concurrency tests (`10×` lock race, `5×` duplicate retry, multi-bin wave completion, WAL crash recovery) + `4` parallel `Playwright E2E` scenarios (`~7s`) |
 
 ## Quick Start
 

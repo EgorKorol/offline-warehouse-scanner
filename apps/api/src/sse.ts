@@ -24,14 +24,17 @@ export class SseHub {
     subs.add(res);
 
     const timer = setInterval(() => {
-      if (!res.writableEnded) {
+      if (!res.writableEnded && !res.destroyed) {
         res.write(': keepalive\n\n');
       }
     }, 15_000);
     timer.unref();
     this.timers.add(timer);
 
-    res.on('close', () => {
+    let closed = false;
+    const cleanup = () => {
+      if (closed) return;
+      closed = true;
       clearInterval(timer);
       this.timers.delete(timer);
       const current = this.channels.get(sandboxId);
@@ -39,7 +42,10 @@ export class SseHub {
         current.delete(res);
         if (current.size === 0) this.channels.delete(sandboxId);
       }
-    });
+    };
+
+    res.on('close', cleanup);
+    res.on('error', cleanup);
   }
 
   publish(sandboxId: string, event: SseEvent): void {
@@ -47,10 +53,13 @@ export class SseHub {
     if (!subs || subs.size === 0) return;
     const payload = `data: ${JSON.stringify(event)}\n\n`;
     for (const res of subs) {
-      if (!res.writableEnded) {
-        res.write(payload);
+      if (res.writableEnded || res.destroyed) {
+        subs.delete(res);
+        continue;
       }
+      res.write(payload);
     }
+    if (subs.size === 0) this.channels.delete(sandboxId);
   }
 
   closeAll(): void {
@@ -58,7 +67,7 @@ export class SseHub {
     this.timers.clear();
     for (const subs of this.channels.values()) {
       for (const res of subs) {
-        if (!res.writableEnded) res.end();
+        if (!res.writableEnded && !res.destroyed) res.end();
       }
     }
     this.channels.clear();

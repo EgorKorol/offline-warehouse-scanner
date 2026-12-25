@@ -37,6 +37,10 @@ export async function processScan(
   const txStart = performance.now();
 
   return db.transaction(async (tx) => {
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtext(${sandboxId}), hashtext(${input.operationId}))`,
+    );
+
     const [existingScan] = await tx
       .select()
       .from(scanEvents)
@@ -76,16 +80,10 @@ export async function processScan(
     }
 
     const lockStart = performance.now();
-    const [invRow] = await tx
-      .select()
-      .from(inventoryItems)
-      .where(
-        and(
-          eq(inventoryItems.sandboxId, sandboxId),
-          eq(inventoryItems.binCode, input.binCode),
-          eq(inventoryItems.sku, input.sku),
-        ),
-      )
+    await tx
+      .select({ id: orders.id })
+      .from(orders)
+      .where(and(eq(orders.sandboxId, sandboxId), eq(orders.id, input.orderId)))
       .for('update');
 
     const [lineRow] = await tx
@@ -97,6 +95,18 @@ export async function processScan(
           eq(orderLines.orderId, input.orderId),
           eq(orderLines.binCode, input.binCode),
           eq(orderLines.sku, input.sku),
+        ),
+      )
+      .for('update');
+
+    const [invRow] = await tx
+      .select()
+      .from(inventoryItems)
+      .where(
+        and(
+          eq(inventoryItems.sandboxId, sandboxId),
+          eq(inventoryItems.binCode, input.binCode),
+          eq(inventoryItems.sku, input.sku),
         ),
       )
       .for('update');
@@ -244,46 +254,41 @@ export async function processScan(
         );
     }
 
-    const [insertedScan] = await tx
-      .insert(scanEvents)
-      .values({
-        sandboxId,
+    const scanId = uuidv7();
+    const scannedAt = new Date(input.scannedAt);
+    const syncedAt = new Date();
+
+    const body: ScanSuccessResponse = {
+      ok: true,
+      idempotentReplay: false,
+      scanEvent: {
+        id: scanId,
         operationId: input.operationId,
         orderId: input.orderId,
         sku: input.sku,
         binCode: input.binCode,
         qty: input.qty,
         deviceId: input.deviceId,
-        scannedAt: new Date(input.scannedAt),
-      })
-      .returning();
-
-    if (!insertedScan) {
-      throw new Error('Failed to insert scan event');
-    }
-
-    const body: ScanSuccessResponse = {
-      ok: true,
-      idempotentReplay: false,
-      scanEvent: {
-        id: insertedScan.id,
-        operationId: insertedScan.operationId,
-        orderId: insertedScan.orderId,
-        sku: insertedScan.sku,
-        binCode: insertedScan.binCode,
-        qty: insertedScan.qty,
-        deviceId: insertedScan.deviceId,
-        scannedAt: insertedScan.scannedAt.toISOString(),
-        syncedAt: insertedScan.syncedAt.toISOString(),
+        scannedAt: scannedAt.toISOString(),
+        syncedAt: syncedAt.toISOString(),
       },
       orderStatus: nextOrderStatus,
       qtyAvailable: nextQty,
     };
 
-    await tx
-      .update(scanEvents)
-      .set({ responseSnapshot: body })
-      .where(eq(scanEvents.id, insertedScan.id));
+    await tx.insert(scanEvents).values({
+      id: scanId,
+      sandboxId,
+      operationId: input.operationId,
+      orderId: input.orderId,
+      sku: input.sku,
+      binCode: input.binCode,
+      qty: input.qty,
+      deviceId: input.deviceId,
+      scannedAt,
+      syncedAt,
+      responseSnapshot: body,
+    });
 
     const txDurationMs = roundMs(performance.now() - txStart);
 

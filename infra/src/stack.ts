@@ -65,10 +65,6 @@ export class WarehouseScannerStack extends Stack {
 
     const cluster = new ecs.Cluster(this, 'WarehouseCluster', { vpc });
 
-    const dbPassword =
-      database.secret?.secretValueFromJson('password').unsafeUnwrap() ?? '';
-    const dbUrl = `postgres://warehouse:${dbPassword}@${database.dbInstanceEndpointAddress}:${database.dbInstanceEndpointPort}/warehouse?sslmode=no-verify`;
-
     const fargateService = new ecsPatterns.ApplicationLoadBalancedFargateService(
       this,
       'WarehouseApiService',
@@ -91,8 +87,22 @@ export class WarehouseScannerStack extends Stack {
           containerPort: 3001,
           environment: {
             PORT: '3001',
-            DATABASE_URL: dbUrl,
+            PGHOST: database.dbInstanceEndpointAddress,
+            PGPORT: database.dbInstanceEndpointPort,
+            PGDATABASE: 'warehouse',
+            PGUSER: 'warehouse',
+            PGSSLMODE: 'no-verify',
           },
+          ...(database.secret
+            ? {
+                secrets: {
+                  PGPASSWORD: ecs.Secret.fromSecretsManager(
+                    database.secret,
+                    'password',
+                  ),
+                },
+              }
+            : {}),
         },
       },
     );

@@ -1,7 +1,7 @@
 import type { ChaosMode, Order, OrderLine } from '@warehouse/shared';
 import { uuidv7 } from '@warehouse/shared/uuid';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { useEffect, useState } from 'react';
+import { useEffect, useEffectEvent, useState } from 'react';
 import { scannerDb } from './db.js';
 import { syncEngine } from './sync.js';
 import { emitSyntheticHidBurst, useHidBarcodeScanner } from './useHidScanner.js';
@@ -75,6 +75,15 @@ export function ScannerPane({ sandboxId, orders, chaosMode }: ScannerPaneProps) 
     ) ??
     activeOrder?.lines[0];
 
+  const activeEffectivePicked =
+    activeOrder && activeLine
+      ? Math.min(
+          activeLine.qtyRequired,
+          activeLine.qtyPicked +
+            pendingByLine(activeOrder.id, activeLine.binCode, activeLine.sku),
+        )
+      : 0;
+
   const pendingCount = queueItems.filter(
     (q) => q.status === 'queued' || q.status === 'syncing',
   ).length;
@@ -102,18 +111,30 @@ export function ScannerPane({ sandboxId, orders, chaosMode }: ScannerPaneProps) 
     void fireScan(scannedBarcode);
   });
 
+  const onSpaceScan = useEffectEvent(() => {
+    void fireScan();
+  });
+
   useEffect(() => {
     const onSpace = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'BUTTON') return;
-      if (e.code === 'Space') {
-        e.preventDefault();
-        void fireScan();
+      if (e.code !== 'Space' || e.repeat) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'BUTTON' ||
+        tag === 'SELECT' ||
+        target?.isContentEditable
+      ) {
+        return;
       }
+      e.preventDefault();
+      onSpaceScan();
     };
     window.addEventListener('keydown', onSpace);
     return () => window.removeEventListener('keydown', onSpace);
-  });
+  }, []);
 
   const linkMeta = LINK_BADGE[chaosMode];
 
@@ -197,7 +218,7 @@ export function ScannerPane({ sandboxId, orders, chaosMode }: ScannerPaneProps) 
                 Line Progress
               </span>
               <div className="font-mono text-xl font-bold text-zinc-100 tabular-nums">
-                {activeLine.qtyPicked}{' '}
+                {activeEffectivePicked}{' '}
                 <span className="text-sm text-zinc-500">/ {activeLine.qtyRequired}</span>
               </div>
             </div>
@@ -213,7 +234,11 @@ export function ScannerPane({ sandboxId, orders, chaosMode }: ScannerPaneProps) 
           <div className="flex gap-1.5">
             {activeOrder.lines.map((line) => {
               const isCurrent = line.id === activeLine.id;
-              const done = line.qtyPicked >= line.qtyRequired;
+              const lineEffectivePicked = Math.min(
+                line.qtyRequired,
+                line.qtyPicked + pendingByLine(activeOrder.id, line.binCode, line.sku),
+              );
+              const done = lineEffectivePicked >= line.qtyRequired;
               return (
                 <button
                   key={line.id}
@@ -225,7 +250,7 @@ export function ScannerPane({ sandboxId, orders, chaosMode }: ScannerPaneProps) 
                       : 'border-zinc-800/90 bg-zinc-900/60 text-zinc-400 hover:text-zinc-200'
                   }`}
                 >
-                  {line.binCode} ({line.qtyPicked}/{line.qtyRequired})
+                  {line.binCode} ({lineEffectivePicked}/{line.qtyRequired})
                   {done ? ' ✓' : ''}
                 </button>
               );

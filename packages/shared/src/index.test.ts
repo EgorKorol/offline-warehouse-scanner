@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod/v4';
 import { ScanRequestSchema, SseEventSchema, uuidv7 } from './index.js';
+import { uuidv7 as subpathUuidv7 } from './uuid.js';
 
 describe('uuidv7', () => {
   const v7Validator = z.uuid({ version: 'v7' });
@@ -9,6 +10,7 @@ describe('uuidv7', () => {
     for (let i = 0; i < 50; i++) {
       expect(v7Validator.safeParse(uuidv7()).success).toBe(true);
     }
+    expect(v7Validator.safeParse(subpathUuidv7()).success).toBe(true);
   });
 
   it('preserves strict lexicographical order within the same millisecond and across time', () => {

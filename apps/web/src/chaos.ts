@@ -5,7 +5,7 @@ const listeners = new Set<() => void>();
 
 function readInitialMode(): ChaosMode {
   try {
-    const raw = globalThis.localStorage?.getItem(STORAGE_KEY);
+    const raw = globalThis.localStorage.getItem(STORAGE_KEY);
     return raw === 'online' || raw === 'offline' || raw === 'ack_drop'
       ? raw
       : 'online';
@@ -24,10 +24,8 @@ export function setChaosMode(next: ChaosMode): void {
   if (currentMode === next) return;
   currentMode = next;
   try {
-    globalThis.localStorage?.setItem(STORAGE_KEY, next);
-  } catch {
-    // Ignore storage quota errors in restricted sandboxes.
-  }
+    globalThis.localStorage.setItem(STORAGE_KEY, next);
+  } catch {}
   for (const listener of listeners) listener();
 }
 
@@ -46,7 +44,9 @@ export async function chaosFetch(
   const mode = getChaosMode();
   if (
     mode === 'offline' ||
-    (typeof navigator !== 'undefined' && navigator.onLine === false)
+    (typeof navigator !== 'undefined' &&
+      'onLine' in navigator &&
+      !navigator.onLine)
   ) {
     throw new TypeError('Dead-zone offline: outbound scanner link disconnected');
   }
